@@ -1,13 +1,15 @@
 # Pipeline CI/CD de la API Dsw2025Tpi
 # Etapas: 1) restaurar + compilar la API  ->  2) ejecutar las pruebas automatizadas (Quality Gate)
 #         ->  3) construir la imagen Docker y subirla a Docker Hub  ->  4) desplegar en Azure App Service.
-# En la etapa de pruebas también se mide la cobertura de código (coverlet).
+# En la etapa de pruebas también se mide la cobertura de código (coverlet) y se ejecuta el
+# análisis estático de SonarCloud (complejidad, code smells, deuda técnica, duplicación y cobertura).
 # Si una etapa falla, las que dependen de ella (needs) no se ejecutan:
 # si falla una sola prueba, no se construye la imagen ni se despliega.
 # En pull requests se compila, se ejecutan las pruebas y se construye la imagen (sin push ni deploy).
 #
 # Secrets requeridos (Settings > Secrets and variables > Actions):
-#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, APP_SERVICE_NAME, AZURE_WEBAPP_PUBLISH_PROFILE
+#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, APP_SERVICE_NAME, AZURE_WEBAPP_PUBLISH_PROFILE,
+#   SONAR_TOKEN (si no está cargado, el análisis de SonarCloud se omite y el resto del pipeline sigue igual)
 
 name: CI/CD - API Dsw2025Tpi
 
@@ -22,6 +24,8 @@ env:
   DOTNET_VERSION: '8.0.x'
   SOLUTION: Dsw2025Tpi.sln
   IMAGE_NAME: dsw2025tpi-api
+  SONAR_ORGANIZATION: utn-ics2026-4k2-dsw2025tpi
+  SONAR_PROJECT_KEY: utn-ics2026-4k2-dsw2025tpi_Dsw2025Tpi
 
 jobs:
   build:
@@ -46,9 +50,14 @@ jobs:
     name: Ejecutar pruebas (Quality Gate)
     needs: build
     runs-on: ubuntu-latest
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
     steps:
+      # Historial completo de Git: SonarCloud lo usa para detectar el código nuevo.
       - name: Obtener el código
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Instalar .NET ${{ env.DOTNET_VERSION }}
         uses: actions/setup-dotnet@v4
@@ -58,17 +67,52 @@ jobs:
       - name: Restaurar dependencias
         run: dotnet restore ${{ env.SOLUTION }}
 
+      # SonarCloud necesita Java 17 para ejecutar el scanner.
+      - name: Instalar Java 17 (SonarCloud)
+        if: env.SONAR_TOKEN != ''
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Instalar SonarScanner para .NET
+        if: env.SONAR_TOKEN != ''
+        run: dotnet tool install --global dotnet-sonarscanner
+
+      # Inicia el análisis: desde acá el scanner registra la compilación y luego lee la cobertura.
+      - name: Iniciar análisis de SonarCloud
+        if: env.SONAR_TOKEN != ''
+        run: >
+          dotnet sonarscanner begin
+          /k:"${{ env.SONAR_PROJECT_KEY }}"
+          /o:"${{ env.SONAR_ORGANIZATION }}"
+          /d:sonar.host.url="https://sonarcloud.io"
+          /d:sonar.token="${{ env.SONAR_TOKEN }}"
+          /d:sonar.cs.opencover.reportsPaths="TestResults/*/coverage.opencover.xml"
+          /d:sonar.exclusions="**/Migrations/**,**/bin/**,**/obj/**"
+          /d:sonar.coverage.exclusions="tests/**,**/Program.cs"
+
+      - name: Compilar para el análisis
+        run: dotnet build ${{ env.SOLUTION }} --configuration Release --no-restore --no-incremental
+
       # Ejecuta todos los proyectos de prueba de la solución (unitarias e integración).
       # Si alguna prueba falla, el comando termina con error y el pipeline se detiene acá.
+      # La cobertura se genera en formato Cobertura (resumen del pipeline) y OpenCover (SonarCloud).
       - name: Ejecutar pruebas unitarias y de integración
         run: >
           dotnet test ${{ env.SOLUTION }}
           --configuration Release
-          --no-restore
+          --no-build
           --logger "console;verbosity=normal"
           --logger trx
           --collect:"XPlat Code Coverage"
           --results-directory TestResults
+          -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=cobertura,opencover
+
+      # Cierra el análisis y sube los resultados (métricas, code smells, duplicación y cobertura).
+      - name: Publicar análisis en SonarCloud
+        if: env.SONAR_TOKEN != ''
+        run: dotnet sonarscanner end /d:sonar.token="${{ env.SONAR_TOKEN }}"
 
       - name: Resumen de resultados
         if: always()
