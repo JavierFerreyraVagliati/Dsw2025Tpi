@@ -114,3 +114,10 @@ Compilar  →  Ejecutar pruebas (Quality Gate)  →  Imagen Docker  →  Deploy 
 
 Si falla una sola prueba, el pipeline se detiene: no se construye la imagen ni se despliega.
 
+## Análisis estático (SonarCloud)
+
+En la misma etapa de pruebas el pipeline ejecuta el análisis de **SonarCloud** sobre la API: complejidad ciclomática y cognitiva, code smells, deuda técnica, duplicación y cobertura (líneas y condiciones, a partir del reporte OpenCover de coverlet).
+
+- Dashboard: https://sonarcloud.io/project/overview?id=utn-ics2026-4k2-dsw2025tpi_Dsw2025Tpi
+- Requiere el secret `SONAR_TOKEN` en *Settings > Secrets and variables > Actions*. Si no está cargado, el análisis se omite y el resto del pipeline funciona igual.
+
